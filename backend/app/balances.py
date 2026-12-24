@@ -7,7 +7,7 @@ def calculate_net_balances(expenses: list[dict], settlements: list[dict]) -> dic
     balances: dict[str, int] = defaultdict(int)
     for expense in expenses:
         amount = int(expense["amount_tenths"])
-        payer_id = expense["paid_by_id"]
+        payer_id = expense.get("paid_by_member_id", expense.get("paid_by_id"))
         splits = expense["splits"]
         total_shares = sum(int(split["shares"]) for split in splits)
         if total_shares <= 0:
@@ -18,7 +18,8 @@ def calculate_net_balances(expenses: list[dict], settlements: list[dict]) -> dic
         for split in splits:
             numerator = amount * int(split["shares"])
             share, remainder = divmod(numerator, total_shares)
-            allocations.append((split["user_id"], share, remainder))
+            member_id = split.get("member_id", split.get("user_id"))
+            allocations.append((member_id, share, remainder))
             allocated += share
         leftovers = amount - allocated
         order = sorted(range(len(allocations)), key=lambda index: (-allocations[index][2], allocations[index][0]))
@@ -32,20 +33,22 @@ def calculate_net_balances(expenses: list[dict], settlements: list[dict]) -> dic
 
     for settlement in settlements:
         amount = int(settlement["amount_tenths"])
-        balances[settlement["from_user_id"]] += amount
-        balances[settlement["to_user_id"]] -= amount
+        from_id = settlement.get("from_member_id", settlement.get("from_user_id"))
+        to_id = settlement.get("to_member_id", settlement.get("to_user_id"))
+        balances[from_id] += amount
+        balances[to_id] -= amount
     return dict(balances)
 
 
 def simplify_balances(balances: dict[str, int]) -> list[dict[str, int | str]]:
     debtors = [
-        [user_id, -amount]
-        for user_id, amount in balances.items()
+        [member_id, -amount]
+        for member_id, amount in balances.items()
         if amount < 0
     ]
     creditors = [
-        [user_id, amount]
-        for user_id, amount in balances.items()
+        [member_id, amount]
+        for member_id, amount in balances.items()
         if amount > 0
     ]
     debtors.sort(key=lambda item: (-item[1], item[0]))
@@ -56,8 +59,8 @@ def simplify_balances(balances: dict[str, int]) -> list[dict[str, int | str]]:
     while debtor_index < len(debtors) and creditor_index < len(creditors):
         amount = min(debtors[debtor_index][1], creditors[creditor_index][1])
         transfers.append({
-            "from_user_id": debtors[debtor_index][0],
-            "to_user_id": creditors[creditor_index][0],
+            "from_member_id": debtors[debtor_index][0],
+            "to_member_id": creditors[creditor_index][0],
             "amount_tenths": amount,
         })
         debtors[debtor_index][1] -= amount

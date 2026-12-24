@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 
+from bson import ObjectId
 from pymongo import AsyncMongoClient
 
 from app.settings import get_settings
@@ -26,7 +27,27 @@ async def connect_to_database() -> None:
     await database.otp_challenges.create_index("expires_at", expireAfterSeconds=0)
     await database.invitations.create_index("token_hash", unique=True)
     await database.invitations.create_index("expires_at", expireAfterSeconds=0)
-    await database.memberships.create_index([("group_id", 1), ("user_id", 1)], unique=True)
+    async for membership in database.memberships.find({"member_id": {"$exists": False}}):
+        user_id = membership.get("user_id")
+        values = {
+            "member_id": user_id or f"guest:{ObjectId()}",
+            "active": membership.get("active", True),
+        }
+        if user_id and ObjectId.is_valid(user_id):
+            user = await database.users.find_one({"_id": ObjectId(user_id)})
+            if user:
+                values.update(email=user["email"], display_name=user["display_name"])
+        await database.memberships.update_one({"_id": membership["_id"]}, {"$set": values})
+    indexes = await database.memberships.index_information()
+    if "group_id_1_user_id_1" in indexes:
+        await database.memberships.drop_index("group_id_1_user_id_1")
+    await database.memberships.create_index([("group_id", 1), ("member_id", 1)], unique=True)
+    await database.memberships.create_index(
+        [("group_id", 1), ("email", 1)],
+        unique=True,
+        partialFilterExpression={"email": {"$type": "string"}},
+    )
+    await database.memberships.create_index([("user_id", 1), ("active", 1)])
     await database.expenses.create_index([("group_id", 1), ("date", -1), ("created_at", -1)])
     await database.events.create_index([("group_id", 1), ("created_at", -1)])
     await database.settlements.create_index([("group_id", 1), ("created_at", -1)])

@@ -5,8 +5,9 @@ BillSnap is a mobile-friendly expense sharing app with separate React and FastAP
 ## Features
 
 - Email one-time-code sign-in through Brevo, with JWT access tokens and revocable refresh sessions.
-- Groups with email invitations. Each invite link is unique to its recipient, reusable by that email address, and expires 24 hours after creation. The join flow shows and locks the invited email before sending an OTP.
-- Group expense creation, editing, deletion, event history, and 20-entry pagination.
+- Group rosters include registered users and email-only guests. Each guest gets an individual invite link on demand; links are reusable by that email address and expire after 24 hours.
+- Members can remove other non-owner members, but not themselves or the owner. Removal revokes outstanding invite links while retaining past expenses and balances.
+- Group expense creation, editing, deletion, event history, and 20-entry pagination. Registered users and guests can be payers and split participants.
 - Integer-based expense splitting and simplified suggested transfers.
 - Settlement records for each suggested transfer completed through “Settle all”, after an in-app confirmation that previews the transfers.
 - Responsive dark/light interface.
@@ -49,6 +50,8 @@ Use Python 3.12 and Node.js 20 or newer.
    ```
 
 6. Open `http://localhost:5173`. The API health endpoint is `http://localhost:8000/health`.
+
+To invite an unregistered group member, add their email to the group. They appear in the member list immediately; use **Invite** next to their name to generate a recipient-specific, 24-hour link and copy it. When they sign up through that link, their account attaches to the existing group member, preserving the member’s expense and balance history.
 
 Run backend calculation tests from `backend/`:
 

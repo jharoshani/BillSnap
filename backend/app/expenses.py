@@ -24,18 +24,19 @@ def to_amount_tenths(amount: Decimal) -> int:
 
 
 def public_expense(expense: dict, names: dict[str, str]) -> dict:
+    paid_by_member_id = expense.get("paid_by_member_id", expense.get("paid_by_id"))
     return {
         "id": str(expense["_id"]),
         "group_id": str(expense["group_id"]),
         "topic": expense["topic"],
         "date": expense["date"],
         "amount": f"{Decimal(expense['amount_tenths']) / 10:.1f}",
-        "paid_by_id": expense["paid_by_id"],
-        "paid_by_name": names.get(expense["paid_by_id"], "Member"),
+        "paid_by_member_id": paid_by_member_id,
+        "paid_by_name": names.get(paid_by_member_id, "Member"),
         "splits": [
             {
-                "user_id": item["user_id"],
-                "display_name": names.get(item["user_id"], "Member"),
+                "member_id": item.get("member_id", item.get("user_id")),
+                "display_name": names.get(item.get("member_id", item.get("user_id")), "Member"),
                 "shares": item["shares"],
             }
             for item in expense["splits"]
@@ -49,17 +50,39 @@ def public_expense(expense: dict, names: dict[str, str]) -> dict:
 async def member_names(group_id: ObjectId) -> tuple[set[str], dict[str, str]]:
     database = get_database()
     members = await database.memberships.find({"group_id": group_id}).to_list(length=None)
-    user_ids = [ObjectId(item["user_id"]) for item in members if ObjectId.is_valid(item["user_id"])]
+    user_ids = [
+        ObjectId(item["user_id"])
+        for item in members
+        if item.get("user_id") and ObjectId.is_valid(item["user_id"])
+    ]
     users = await database.users.find({"_id": {"$in": user_ids}}).to_list(length=None)
-    names = {str(user["_id"]): user["display_name"] for user in users}
-    return {item["user_id"] for item in members}, names
+    names = {
+        item.get("member_id", item.get("user_id")): item.get("display_name", "Member")
+        for item in members
+    }
+    member_by_user_id = {
+        item.get("user_id"): item.get("member_id", item.get("user_id"))
+        for item in members if item.get("user_id")
+    }
+    for user in users:
+        names[member_by_user_id[str(user["_id"])]] = user["display_name"]
+    active_member_ids = {
+        item.get("member_id", item.get("user_id"))
+        for item in members if item.get("active") is not False
+    }
+    return active_member_ids, names
 
 
-async def normalized_expense(payload: ExpenseInput, group_id: ObjectId) -> dict:
+async def normalized_expense(
+    payload: ExpenseInput,
+    group_id: ObjectId,
+    existing_member_ids: set[str] | None = None,
+) -> dict:
     member_ids, _ = await member_names(group_id)
-    if payload.paid_by_id not in member_ids:
+    member_ids.update(existing_member_ids or set())
+    if payload.paid_by_member_id not in member_ids:
         raise HTTPException(status_code=422, detail="The payer must be a member of this group.")
-    if any(split.user_id not in member_ids for split in payload.splits):
+    if any(split.member_id not in member_ids for split in payload.splits):
         raise HTTPException(status_code=422, detail="Every split participant must be a member of this group.")
     if payload.date > current_local_date():
         raise HTTPException(status_code=422, detail="Expense date cannot be in the future.")
@@ -67,7 +90,7 @@ async def normalized_expense(payload: ExpenseInput, group_id: ObjectId) -> dict:
         "topic": payload.topic,
         "date": payload.date.isoformat(),
         "amount_tenths": to_amount_tenths(payload.amount),
-        "paid_by_id": payload.paid_by_id,
+        "paid_by_member_id": payload.paid_by_member_id,
         "splits": [split.model_dump() for split in payload.splits],
     }
 
@@ -153,7 +176,14 @@ async def update_expense(
     previous = await database.expenses.find_one(query)
     if previous is None:
         raise HTTPException(status_code=404, detail="Expense not found.")
-    values = await normalized_expense(payload, group["_id"])
+    existing_member_ids = {
+        previous.get("paid_by_member_id", previous.get("paid_by_id")),
+        *(
+            split.get("member_id", split.get("user_id"))
+            for split in previous["splits"]
+        ),
+    }
+    values = await normalized_expense(payload, group["_id"], existing_member_ids)
     now = utcnow()
     await database.expenses.update_one(query, {"$set": {**values, "updated_at": now}})
     updated = {**previous, **values, "updated_at": now}

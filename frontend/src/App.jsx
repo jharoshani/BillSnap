@@ -249,7 +249,6 @@ function GroupsPage() {
   const [groups, setGroups] = useState([]);
   const [name, setName] = useState("");
   const [emails, setEmails] = useState("");
-  const [invites, setInvites] = useState([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -267,16 +266,14 @@ function GroupsPage() {
     event.preventDefault();
     setBusy(true);
     setError("");
-    setInvites([]);
     const memberEmails = [...new Set(emails.split(/[\s,;]+/).map((item) => item.trim().toLowerCase()).filter(Boolean))];
     try {
-      const result = await api("/groups", {
+      await api("/groups", {
         method: "POST",
         body: JSON.stringify({ name, member_emails: memberEmails })
       });
       setName("");
       setEmails("");
-      setInvites(result.invites.filter((item) => item.invite_url));
       await loadGroups();
     } catch (createError) {
       setError(createError.message);
@@ -309,14 +306,10 @@ function GroupsPage() {
             <form onSubmit={createGroup} className="form-stack">
               <label>Group name<input required maxLength="48" value={name} onChange={(event) => setName(event.target.value)} placeholder="Weekend trip" /></label>
               <label>Members’ emails <span className="label-optional">(optional)</span><textarea rows="3" value={emails} onChange={(event) => setEmails(event.target.value)} placeholder="friend@example.com, another@example.com" /></label>
-              <p className="field-hint">Existing users are added now. Each email without an account gets its own 24-hour invite link.</p>
+              <p className="field-hint">Everyone appears in the group roster. Invite people who haven’t signed up from the Members list.</p>
               <Feedback error={error} />
               <button className="primary-button" disabled={busy}>{busy ? "Creating…" : "Create group"}</button>
             </form>
-            {invites.length > 0 && <div className="invite-links">
-              <h3>Share these individual invites</h3>
-              {invites.map((invite) => <InviteLink key={invite.email} invite={invite} />)}
-            </div>}
           </section>
         </div>
       </main>
@@ -370,10 +363,8 @@ function JoinPage() {
 
 function GroupPage() {
   const { groupId } = useParams();
-  const { user } = useAuth();
   const [group, setGroup] = useState(null);
   const [members, setMembers] = useState([]);
-  const [pendingInvites, setPendingInvites] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [events, setEvents] = useState([]);
   const [balance, setBalance] = useState(null);
@@ -383,7 +374,13 @@ function GroupPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [memberEmail, setMemberEmail] = useState("");
-  const [inviteResult, setInviteResult] = useState(null);
+  const [memberNotice, setMemberNotice] = useState("");
+  const [removeTarget, setRemoveTarget] = useState(null);
+  const [removeError, setRemoveError] = useState("");
+  const [removing, setRemoving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteError, setDeleteError] = useState("");
+  const [deleting, setDeleting] = useState(false);
   const [editorExpense, setEditorExpense] = useState(null);
   const [settleDialogOpen, setSettleDialogOpen] = useState(false);
   const [settleError, setSettleError] = useState("");
@@ -398,7 +395,6 @@ function GroupPage() {
     ]);
     setGroup(groupResult.group);
     setMembers(memberResult.members);
-    setPendingInvites(memberResult.pending_invites);
     setExpenses(expenseResult.expenses);
     setPages(Math.max(1, expenseResult.pages));
     setTotalExpenses(expenseResult.total);
@@ -414,13 +410,15 @@ function GroupPage() {
   async function inviteByEmail(event) {
     event.preventDefault();
     setBusy(true);
-    setInviteResult(null);
+    setMemberNotice("");
     try {
-      const result = await api(`/groups/${groupId}/invites`, {
+      const result = await api(`/groups/${groupId}/members`, {
         method: "POST",
         body: JSON.stringify({ email: memberEmail })
       });
-      setInviteResult(result);
+      setMemberNotice(result.joined
+        ? `${result.email} was added to the group.`
+        : `${result.email} was added. Use Invite beside their name to create a link.`);
       setMemberEmail("");
       await loadPage();
     } catch (inviteError) {
@@ -444,13 +442,39 @@ function GroupPage() {
     }
   }
 
-  async function removeExpense(expense) {
-    if (!window.confirm(`Delete “${expense.topic}”? This will update group balances.`)) return;
+  async function removeMember() {
+    if (!removeTarget) return;
+    setRemoving(true);
+    setRemoveError("");
+    let removed = false;
     try {
-      await api(`/groups/${groupId}/expenses/${expense.id}`, { method: "DELETE" });
+      await api(`/groups/${groupId}/members/${encodeURIComponent(removeTarget.id)}`, { method: "DELETE" });
+      removed = true;
+      setRemoveTarget(null);
+      await loadPage();
+    } catch (removeError) {
+      if (removed) setError(removeError.message);
+      else setRemoveError(removeError.message);
+    } finally {
+      setRemoving(false);
+    }
+  }
+
+  async function deleteExpense() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError("");
+    let deleted = false;
+    try {
+      await api(`/groups/${groupId}/expenses/${deleteTarget.id}`, { method: "DELETE" });
+      deleted = true;
+      setDeleteTarget(null);
       await loadPage();
     } catch (deleteError) {
-      setError(deleteError.message);
+      if (deleted) setError(deleteError.message);
+      else setDeleteError(deleteError.message);
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -473,25 +497,28 @@ function GroupPage() {
         <Feedback error={error} />
         {transferList.length > 0 && <section className="panel transfer-panel">
           <div className="section-heading"><div><p className="eyebrow">SUGGESTED TRANSFERS</p><h2>Settle up</h2></div><span className="muted">Settle all records each transfer.</span></div>
-          {transferList.map((transfer) => <div className="transfer-row" key={`${transfer.from_user_id}-${transfer.to_user_id}`}>
-            <span>{transfer.from_user_id === user.id ? "You" : transfer.from_name} <span className="muted">pays</span> {transfer.to_user_id === user.id ? "you" : transfer.to_name}</span>
+          {transferList.map((transfer) => <div className="transfer-row" key={`${transfer.from_member_id}-${transfer.to_member_id}`}>
+            <span>{transfer.from_member_id === group.current_member_id ? "You" : transfer.from_name} <span className="muted">pays</span> {transfer.to_member_id === group.current_member_id ? "you" : transfer.to_name}</span>
             <strong>{formatRupees(transfer.amount)}</strong>
           </div>)}
         </section>}
         <div className="group-grid">
           <section className="panel member-panel">
             <div className="section-heading"><div><p className="eyebrow">GROUP</p><h2>Members</h2></div></div>
-            <ul className="member-list">{members.map((member) => <li key={member.id}><span className="avatar">{member.display_name.slice(0, 1).toUpperCase()}</span><span><strong>{member.display_name}</strong><small>{member.email}</small></span>{member.role === "owner" && <small className="role-tag">Owner</small>}</li>)}</ul>
+            <ul className="member-list">{members.map((member) => <li key={member.id}>
+              <span className="avatar">{member.display_name.slice(0, 1).toUpperCase()}</span>
+              <span className="member-identity"><strong>{member.display_name}</strong><small>{member.email}</small></span>
+              <div className="member-actions">
+                {!member.joined && <MemberInviteAction groupId={groupId} member={member} />}
+                {member.role === "owner" && <small className="role-tag">Owner</small>}
+                {member.role !== "owner" && member.id !== group.current_member_id && <button className="member-remove-button" type="button" aria-label={`Remove ${member.display_name} from group`} title={`Remove ${member.display_name}`} onClick={() => { setRemoveError(""); setRemoveTarget(member); }}>×</button>}
+              </div>
+            </li>)}</ul>
             <form className="invite-form" onSubmit={inviteByEmail}>
               <label>Add by email<input type="email" maxLength="254" required value={memberEmail} onChange={(event) => setMemberEmail(event.target.value)} placeholder="friend@example.com" /></label>
-              <button className="secondary-button" disabled={busy}>Add / invite</button>
+              <button className="secondary-button" disabled={busy}>{busy ? "Adding…" : "Add member"}</button>
             </form>
-            {inviteResult && <div className="notice-box">
-              {inviteResult.joined ? <span>Added {inviteResult.email} to the group.</span> : <InviteLink invite={inviteResult} />}
-            </div>}
-            {pendingInvites.length > 0 && <div className="pending-invites"><h3>Waiting to join</h3>
-              {pendingInvites.map((invite) => <PendingInvite key={invite.id} invite={invite} groupId={groupId} onCreated={loadPage} />)}
-            </div>}
+            {memberNotice && <p className="feedback notice" role="status">{memberNotice}</p>}
           </section>
           <section className="panel activity-panel">
             <div className="section-heading"><div><p className="eyebrow">RECENT CHANGES</p><h2>Group activity</h2></div></div>
@@ -500,7 +527,7 @@ function GroupPage() {
         </div>
         <div className="section-heading expense-heading"><div><p className="eyebrow">SHARED SPENDING</p><h2>Expenses</h2></div><button className="primary-button" onClick={() => setEditorExpense({})}>+ New expense</button></div>
         <section className="expense-list">
-          {expenses.length === 0 ? <div className="empty-state"><strong>No expenses yet</strong>Add your first expense for this group.</div> : expenses.map((expense) => <ExpenseCard key={expense.id} expense={expense} onEdit={() => setEditorExpense(expense)} onDelete={() => removeExpense(expense)} />)}
+          {expenses.length === 0 ? <div className="empty-state"><strong>No expenses yet</strong>Add your first expense for this group.</div> : expenses.map((expense) => <ExpenseCard key={expense.id} expense={expense} onEdit={() => setEditorExpense(expense)} onDelete={() => { setDeleteError(""); setDeleteTarget(expense); }} />)}
         </section>
         {pages > 1 && <div className="pagination"><button className="secondary-button" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page} of {pages}</span><button className="secondary-button" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button></div>}
         <button className="floating-add" type="button" aria-label="Create expense" onClick={() => setEditorExpense({})}>+</button>
@@ -508,7 +535,7 @@ function GroupPage() {
       {editorExpense && <ExpenseEditor
         expense={editorExpense.id ? editorExpense : null}
         members={members}
-        currentUser={user}
+        currentMemberId={group.current_member_id}
         onClose={() => setEditorExpense(null)}
         onSaved={async () => { setEditorExpense(null); await loadPage(); }}
       />}
@@ -520,8 +547,8 @@ function GroupPage() {
           </div>
           <p className="muted">This records these suggested transfers as completed and updates the group balance.</p>
           <div className="settlement-list">
-            {transferList.map((transfer) => <div className="settlement-item" key={`${transfer.from_user_id}-${transfer.to_user_id}`}>
-              <span>{transfer.from_user_id === user.id ? "You" : transfer.from_name} <span className="muted">pays</span> {transfer.to_user_id === user.id ? "you" : transfer.to_name}</span>
+              {transferList.map((transfer) => <div className="settlement-item" key={`${transfer.from_member_id}-${transfer.to_member_id}`}>
+                <span>{transfer.from_member_id === group.current_member_id ? "You" : transfer.from_name} <span className="muted">pays</span> {transfer.to_member_id === group.current_member_id ? "you" : transfer.to_name}</span>
               <strong>{formatRupees(transfer.amount)}</strong>
             </div>)}
           </div>
@@ -532,11 +559,39 @@ function GroupPage() {
           </div>
         </section>
       </div>}
+      {removeTarget && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (!removing && event.target === event.currentTarget) setRemoveTarget(null); }}>
+        <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="remove-member-title">
+          <div className="modal-heading">
+            <div><p className="eyebrow">REMOVE MEMBER</p><h2 id="remove-member-title">Are you sure?</h2></div>
+            <button className="icon-button" type="button" aria-label="Close" disabled={removing} onClick={() => setRemoveTarget(null)}>×</button>
+          </div>
+          <p className="muted">Remove {removeTarget.display_name} from this group? Their past expenses and balances will remain in the group history.</p>
+          <Feedback error={removeError} />
+          <div className="button-row">
+            <button className="secondary-button" type="button" disabled={removing} onClick={() => setRemoveTarget(null)}>Cancel</button>
+            <button className="primary-button danger-button" type="button" disabled={removing} onClick={removeMember}>{removing ? "Removing…" : "Confirm removal"}</button>
+          </div>
+        </section>
+      </div>}
+      {deleteTarget && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (!deleting && event.target === event.currentTarget) setDeleteTarget(null); }}>
+        <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="delete-expense-title">
+          <div className="modal-heading">
+            <div><p className="eyebrow">DELETE EXPENSE</p><h2 id="delete-expense-title">Are you sure?</h2></div>
+            <button className="icon-button" type="button" aria-label="Close" disabled={deleting} onClick={() => setDeleteTarget(null)}>×</button>
+          </div>
+          <p className="muted">Delete “{deleteTarget.topic}”? This will update group balances.</p>
+          <Feedback error={deleteError} />
+          <div className="button-row">
+            <button className="secondary-button" type="button" disabled={deleting} onClick={() => setDeleteTarget(null)}>Cancel</button>
+            <button className="primary-button danger-button" type="button" disabled={deleting} onClick={deleteExpense}>{deleting ? "Deleting…" : "Confirm deletion"}</button>
+          </div>
+        </section>
+      </div>}
     </AppShell>
   );
 }
 
-function PendingInvite({ invite, groupId, onCreated }) {
+function MemberInviteAction({ member, groupId }) {
   const [created, setCreated] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -544,19 +599,20 @@ function PendingInvite({ invite, groupId, onCreated }) {
     setBusy(true);
     setError("");
     try {
-      const result = await api(`/groups/${groupId}/invites`, {
-        method: "POST",
-        body: JSON.stringify({ email: invite.email })
-      });
+      const result = await api(`/groups/${groupId}/members/${encodeURIComponent(member.id)}/invite`, { method: "POST" });
       setCreated(result);
-      await onCreated();
     } catch (createError) {
       setError(createError.message);
     } finally {
       setBusy(false);
     }
   }
-  return <div className="pending-invite"><span>{invite.email}</span>{created?.invite_url ? <InviteLink invite={created} /> : <button className="text-button" type="button" disabled={busy} onClick={makeLink}>{busy ? "Creating…" : "Create a new 24-hour link"}</button>}{error && <Feedback error={error} />}</div>;
+  return <div className="member-invite">
+    {created?.invite_url
+      ? <><InviteLink key={created.invite_url} invite={created} /><small className="invite-expiry">Expires in 24 hours</small><button className="text-button" type="button" disabled={busy} onClick={makeLink}>{busy ? "Creating…" : "New link"}</button></>
+      : <button className="text-button" type="button" disabled={busy} onClick={makeLink}>{busy ? "Creating…" : "Invite"}</button>}
+    {error && <Feedback error={error} />}
+  </div>;
 }
 
 function ExpenseCard({ expense, onEdit, onDelete }) {
@@ -566,40 +622,55 @@ function ExpenseCard({ expense, onEdit, onDelete }) {
   </article>;
 }
 
-function ExpenseEditor({ expense, members, currentUser, onClose, onSaved }) {
-  const existingSplits = new Map((expense?.splits || []).map((item) => [item.user_id, item.shares]));
+function ExpenseEditor({ expense, members, currentMemberId, onClose, onSaved }) {
+  const currentMemberIds = new Set(members.map((member) => member.id));
+  const formerMembers = new Map();
+  for (const split of expense?.splits || []) {
+    const id = split.member_id || split.user_id;
+    if (!currentMemberIds.has(id)) {
+      formerMembers.set(id, { id, display_name: split.display_name || "Former member", former: true });
+    }
+  }
+  const payerId = expense?.paid_by_member_id || expense?.paid_by_id;
+  if (payerId && !currentMemberIds.has(payerId) && !formerMembers.has(payerId)) {
+    formerMembers.set(payerId, { id: payerId, display_name: expense.paid_by_name || "Former member", former: true });
+  }
+  const expenseMembers = [...members, ...formerMembers.values()];
+  const existingSplits = new Map((expense?.splits || []).map((item) => [item.member_id || item.user_id, item.shares]));
   const [topic, setTopic] = useState(expense?.topic || "");
   const [date, setDate] = useState(expense?.date || localToday());
   const [amount, setAmount] = useState(expense?.amount || "");
-  const [paidBy, setPaidBy] = useState(expense?.paid_by_id || currentUser.id);
-  const [shares, setShares] = useState(() => Object.fromEntries(members.map((member) => [
+  const [paidBy, setPaidBy] = useState(payerId || currentMemberId);
+  const [shares, setShares] = useState(() => Object.fromEntries(expenseMembers.map((member) => [
     member.id,
     existingSplits.has(member.id) ? String(existingSplits.get(member.id)) : expense ? "" : "1"
   ])));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const selectedIds = members.filter((member) => shares[member.id] !== "" && shares[member.id] != null).map((member) => member.id);
-  const allSelected = members.length > 0 && selectedIds.length === members.length;
+  const selectedIds = expenseMembers.filter((member) => shares[member.id] !== "" && shares[member.id] != null);
+  const allSelected = members.length > 0 && members.every((member) => shares[member.id] !== "" && shares[member.id] != null);
 
   function toggleAll() {
-    if (allSelected) {
-      setShares(Object.fromEntries(members.map((member) => [member.id, ""])));
-    } else {
-      setShares(Object.fromEntries(members.map((member) => [member.id, shares[member.id] === "" || shares[member.id] == null ? "1" : shares[member.id]])));
+    const nextShares = { ...shares };
+    for (const member of members) {
+      nextShares[member.id] = allSelected
+        ? ""
+        : shares[member.id] === "" || shares[member.id] == null ? "1" : shares[member.id];
     }
+    setShares(nextShares);
   }
 
   async function submit(event) {
     event.preventDefault();
     setBusy(true);
     setError("");
-    const splits = members
+    const splits = expenseMembers
       .filter((member) => shares[member.id] !== "" && shares[member.id] != null)
-      .map((member) => ({ user_id: member.id, shares: Number(shares[member.id]) }));
+      .map((member) => ({ member_id: member.id, shares: Number(shares[member.id]) }));
     try {
       await api(`/groups/${expense?.group_id || window.location.pathname.split("/").pop()}/expenses${expense?.id ? `/${expense.id}` : ""}`, {
         method: expense?.id ? "PUT" : "POST",
-        body: JSON.stringify({ topic, date, amount, paid_by_id: paidBy, splits })
+        body: JSON.stringify({ topic, date, amount, paid_by_member_id: paidBy, splits })
       });
       await onSaved();
     } catch (saveError) {
@@ -617,13 +688,13 @@ function ExpenseEditor({ expense, members, currentUser, onClose, onSaved }) {
         <label>Date<input type="date" required max={localToday()} value={date} onChange={(event) => setDate(event.target.value)} /></label>
         <label>Value (₹)<input type="number" min="0.1" step="0.1" inputMode="decimal" required value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="1200.0" /></label>
       </div>
-      <label>Paid by<select value={paidBy} onChange={(event) => setPaidBy(event.target.value)}>{members.map((member) => <option key={member.id} value={member.id}>{member.display_name}</option>)}</select></label>
+      <label>Paid by<select value={paidBy} onChange={(event) => setPaidBy(event.target.value)}>{expenseMembers.map((member) => <option key={member.id} value={member.id} disabled={member.former}>{member.display_name}{member.former ? " (removed)" : ""}</option>)}</select></label>
       <div className="split-header"><label>Split between</label><button type="button" className="text-button" onClick={toggleAll}>{allSelected ? "Clear all" : "Select all"}</button></div>
-      <div className="split-member-list">{members.map((member) => {
+      <div className="split-member-list">{expenseMembers.map((member) => {
         const selected = shares[member.id] !== "" && shares[member.id] != null;
         return <div className="split-member" key={member.id}>
-          <label className="check-label"><input type="checkbox" checked={selected} onChange={() => setShares((previous) => ({ ...previous, [member.id]: selected ? "" : "1" }))} /><span>{member.display_name}</span></label>
-          {selected && <label className="share-input"><span>Shares</span><input type="number" min="0" step="1" inputMode="numeric" value={shares[member.id]} onChange={(event) => setShares((previous) => ({ ...previous, [member.id]: event.target.value }))} /></label>}
+          <label className="check-label"><input type="checkbox" checked={selected} disabled={member.former} onChange={() => setShares((previous) => ({ ...previous, [member.id]: selected ? "" : "1" }))} /><span>{member.display_name}{member.former ? " (removed)" : ""}</span></label>
+          {selected && <label className="share-input"><span>Shares</span><input type="number" min="0" step="1" inputMode="numeric" disabled={member.former} value={shares[member.id]} onChange={(event) => setShares((previous) => ({ ...previous, [member.id]: event.target.value }))} /></label>}
         </div>;
       })}</div>
       <p className="field-hint">Share counts are whole numbers; a member can have zero shares.</p>

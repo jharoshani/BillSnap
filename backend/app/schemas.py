@@ -44,7 +44,7 @@ class GroupCreate(BaseModel):
         return name
 
 
-class InviteCreate(BaseModel):
+class MemberCreate(BaseModel):
     email: EmailAddress
 
 
@@ -53,7 +53,7 @@ class InviteAccept(BaseModel):
 
 
 class SplitMember(BaseModel):
-    user_id: str = Field(min_length=1, max_length=64)
+    member_id: str = Field(min_length=1, max_length=100)
     shares: int = Field(ge=0, le=1000000)
 
 
@@ -61,7 +61,7 @@ class ExpenseInput(BaseModel):
     topic: str = Field(min_length=1, max_length=80)
     date: date
     amount: Decimal = Field(gt=0, max_digits=14)
-    paid_by_id: str = Field(min_length=1, max_length=64)
+    paid_by_member_id: str = Field(min_length=1, max_length=100)
     splits: list[SplitMember] = Field(min_length=1, max_length=100)
 
     @field_validator("topic")
@@ -81,7 +81,7 @@ class ExpenseInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_split_members(self):
-        member_ids = [split.user_id for split in self.splits]
+        member_ids = [split.member_id for split in self.splits]
         if len(set(member_ids)) != len(member_ids):
             raise ValueError("Each group member can appear only once in a split.")
         if sum(split.shares for split in self.splits) <= 0:

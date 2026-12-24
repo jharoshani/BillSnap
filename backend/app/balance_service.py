@@ -20,30 +20,40 @@ def transfer_amount(amount_tenths: int) -> str:
     return f"{Decimal(amount_tenths) / 10:.1f}"
 
 
-async def public_balance(group_id: ObjectId, user_id: str | None = None) -> dict:
+async def public_balance(group_id: ObjectId, member_id: str | None = None) -> dict:
     database = get_database()
     balances, transfers, members = await _balance_data(group_id)
-    ids = [member["user_id"] for member in members]
+    ids = [member["user_id"] for member in members if member.get("user_id")]
     users = await database.users.find(
         {"_id": {"$in": [ObjectId(member_id) for member_id in ids if ObjectId.is_valid(member_id)]}}
     ).to_list(length=None)
-    names = {str(user["_id"]): user["display_name"] for user in users}
+    names = {
+        member.get("member_id", member.get("user_id")): member.get("display_name", "Member")
+        for member in members
+    }
+    member_by_user_id = {
+        member.get("user_id"): member.get("member_id", member.get("user_id"))
+        for member in members if member.get("user_id")
+    }
+    for user in users:
+        resolved_id = member_by_user_id.get(str(user["_id"]), str(user["_id"]))
+        names[resolved_id] = user["display_name"]
     formatted_transfers = [
         {
-            "from_user_id": transfer["from_user_id"],
-            "from_name": names.get(transfer["from_user_id"], "Member"),
-            "to_user_id": transfer["to_user_id"],
-            "to_name": names.get(transfer["to_user_id"], "Member"),
+            "from_member_id": transfer["from_member_id"],
+            "from_name": names.get(transfer["from_member_id"], "Member"),
+            "to_member_id": transfer["to_member_id"],
+            "to_name": names.get(transfer["to_member_id"], "Member"),
             "amount": transfer_amount(transfer["amount_tenths"]),
         }
         for transfer in transfers
     ]
     user_transfers = [
         transfer for transfer in formatted_transfers
-        if user_id is None or transfer["from_user_id"] == user_id or transfer["to_user_id"] == user_id
+        if member_id is None or transfer["from_member_id"] == member_id or transfer["to_member_id"] == member_id
     ]
     return {
-        "net_amount": transfer_amount(balances.get(user_id, 0)) if user_id else None,
+        "net_amount": transfer_amount(balances.get(member_id, 0)) if member_id else None,
         "transfers": formatted_transfers,
         "user_transfers": user_transfers,
     }
