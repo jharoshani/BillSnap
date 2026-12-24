@@ -1,7 +1,10 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
+import os
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app import auth, expenses, groups
 from app.db import close_database, connect_to_database, get_database
@@ -17,6 +20,12 @@ async def lifespan(_: FastAPI):
 
 settings = get_settings()
 app = FastAPI(title="BillSnap API", version="1.0.0", lifespan=lifespan)
+
+# Add static files middleware to serve frontend assets
+static_path = Path(__file__).parent.parent / "frontend" / "dist"
+if static_path.exists():
+    app.mount("/", StaticFiles(directory=str(static_path), html=True), name="static")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
@@ -24,6 +33,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
 app.include_router(auth.router, prefix="/api")
 app.include_router(groups.router, prefix="/api")
 app.include_router(expenses.router, prefix="/api")
