@@ -27,8 +27,16 @@ static_dir = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 
 if static_dir.exists() and (static_dir / "index.html").exists():
     print(f"Serving frontend from: {static_dir}", file=sys.stderr)
-    # Mount static assets (CSS, JS, images)
+    # Mount static assets (CSS, JS, images) from build
     app.mount("/assets", StaticFiles(directory=str(static_dir / "assets")), name="assets")
+
+    # Serve logo at root path
+    @app.get("/logo-b.png")
+    async def serve_logo():
+        logo_path = static_dir / "logo-b.png"
+        if logo_path.exists():
+            return FileResponse(str(logo_path))
+        return {"error": "Logo not found"}
 else:
     print(f"Warning: Frontend dist not found at {static_dir}", file=sys.stderr)
 
