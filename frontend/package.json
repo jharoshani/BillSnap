@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "build": "vite build && cp -r dist/* ../backend/ || npx vite build --outDir ../backend/frontend/dist",
+    "build": "npm run build:app && npm run copy-to-root",
+    "build:app": "vite build",
+    "copy-to-root": "mkdir -p ../backend/dist && cp -r dist/* ../backend/dist/ || true",
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
