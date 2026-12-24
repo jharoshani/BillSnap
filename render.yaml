@@ -23,4 +23,6 @@ services:
         value: "true"
       - key: COOKIE_SAMESITE
         value: none
+      - key: VITE_API_URL
+        value: https://billsnap-3cz4.onrender.com
 
