@@ -21,10 +21,21 @@ async def lifespan(_: FastAPI):
 settings = get_settings()
 app = FastAPI(title="BillSnap API", version="1.0.0", lifespan=lifespan)
 
-# Add static files middleware to serve frontend assets
-static_path = Path(__file__).parent.parent / "frontend" / "dist"
-if static_path.exists():
+# Add static files middleware to serve frontend assets from the root of the repo
+# Works with Render's rootDir: backend configuration
+static_path = Path("/frontend/dist")
+if not static_path.exists():
+    # Fallback to relative path if absolute doesn't work
+    static_path = Path(__file__).parent.parent / "frontend" / "dist"
+    
+# Create the frontend directory structure for static file serving
+static_path.mkdir(parents=True, exist_ok=True)
+
+if static_path.exists() and static_path.is_dir():
+    # Mount at root path to serve React app
     app.mount("/", StaticFiles(directory=str(static_path), html=True), name="static")
+else:
+    print(f"Warning: Frontend dist not found at {static_path}")
 
 app.add_middleware(
     CORSMiddleware,
