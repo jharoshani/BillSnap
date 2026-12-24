@@ -6,7 +6,6 @@ import sys
 from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from starlette.staticfiles import StaticFile
 
 from app import auth, expenses, groups
 from app.db import close_database, connect_to_database, get_database
